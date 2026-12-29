@@ -1,0 +1,55 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+      - name: Verify tag and platform sign-off
+        run: cargo xtask check-release
+  checks:
+    needs: gate
+    uses: ./.github/workflows/check.yml
+  build:
+    needs: checks
+    strategy:
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+      - if: runner.os == 'Windows'
+        run: dotnet tool install --global wix --version 5.0.2
+      - run: cargo xtask package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}
+          path: |
+            target/packages/*.dmg
+            target/packages/*.msi
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shasum -a 256 *.msi *.dmg > SHA256SUMS
+          test "$(wc -l < SHA256SUMS | tr -d ' ')" = 2
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag *.msi *.dmg SHA256SUMS --notes "本版没有发行者签名或公证，系统可能阻止安装。请核对来源和 SHA256SUMS，勿关闭系统安全策略。"

@@ -1,0 +1,201 @@
+use async_channel::Receiver;
+use codex_switch::service::Snapshot;
+use gpui::{App, Window};
+use tray_icon::{
+    MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+};
+
+#[derive(Clone)]
+pub(super) enum Event {
+    Toggle,
+    Accounts,
+    AddFromWindow,
+    Exit,
+    Account(String),
+}
+
+impl Event {
+    fn from_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "open" => Self::Accounts,
+            "exit" => Self::Exit,
+            _ => Self::Account(id.strip_prefix("switch/")?.to_owned()),
+        })
+    }
+}
+
+pub(super) fn events() -> (async_channel::Sender<Event>, Receiver<Event>) {
+    let (tx, rx) = async_channel::bounded(8);
+    let menu = tx.clone();
+    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+        if let Some(event) = Event::from_id(&e.id.0) {
+            let _ = menu.try_send(event);
+        }
+    }));
+    let commands = tx.clone();
+    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+        if matches!(
+            e,
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+        ) {
+            let _ = tx.try_send(Event::Toggle);
+        }
+    }));
+    (commands, rx)
+}
+
+pub(super) struct Tray {
+    icon: TrayIcon,
+    #[cfg(windows)]
+    appearance: super::windows_icons::TrayAppearance,
+}
+
+impl Tray {
+    pub(super) fn unavailable(&mut self) -> bool {
+        #[cfg(windows)]
+        self.appearance.refresh(&self.icon);
+        self.icon.rect().is_none()
+    }
+}
+
+fn entries(data: &Snapshot) -> impl Iterator<Item = (&str, &str, bool)> {
+    data.menu
+        .iter()
+        .filter(|a| a.slot.is_some())
+        .map(|a| (a.id.as_str(), a.display_name(), data.is_current(a)))
+}
+
+pub(super) fn changed(previous: &Snapshot, next: &Snapshot) -> bool {
+    !entries(previous).eq(entries(next))
+}
+
+// Keep account commands as plain menu items. CheckMenuItem would toggle on
+// click, before the worker has confirmed the switch, even on a failed switch.
+#[cfg(target_os = "macos")]
+fn mark_current(icon: &TrayIcon, data: &Snapshot) {
+    // Account entries are the first items in every newly built menu.
+    if let Some(index) = entries(data).position(|(_, _, active)| active)
+        && let Some(mtm) = objc2::MainThreadMarker::new()
+        && let Some(menu) = icon.ns_status_item().and_then(|item| item.menu(mtm))
+        && let Some(item) = menu.itemAtIndex(index as isize)
+    {
+        item.setState(objc2_app_kit::NSControlStateValueOn);
+    }
+}
+
+pub(super) fn update(current: Option<Tray>, data: &Snapshot) -> anyhow::Result<Tray> {
+    let menu = Menu::new();
+    let item = |key: &str, title: &str| menu.append(&MenuItem::with_id(key, title, true, None));
+    let mut accounts = entries(data).peekable();
+    if accounts.peek().is_some() {
+        for (id, name, _) in accounts {
+            let title: String = name.chars().take(32).collect();
+            item(&format!("switch/{id}"), &title)?;
+        }
+        menu.append(&PredefinedMenuItem::separator())?;
+    }
+    item("open", "打开主窗口")?;
+    menu.append(&PredefinedMenuItem::separator())?;
+    item("exit", "退出 Codex Switch")?;
+    if let Some(tray) = current {
+        tray.icon.set_menu(Some(Box::new(menu)));
+        #[cfg(target_os = "macos")]
+        mark_current(&tray.icon, data);
+        return Ok(tray);
+    }
+    let builder = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false);
+    #[cfg(windows)]
+    let appearance = super::windows_icons::TrayAppearance::current();
+    #[cfg(windows)]
+    let builder = builder
+        .with_tooltip("Codex Switch")
+        .with_icon(appearance.load()?);
+    let icon = builder.build()?;
+    #[cfg(target_os = "macos")]
+    {
+        super::mac_icons::install_status(&icon)?;
+        mark_current(&icon, data);
+    }
+    Ok(Tray {
+        icon,
+        #[cfg(windows)]
+        appearance,
+    })
+}
+
+pub(super) fn visible(show: bool, window: &Window, cx: &App) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE, ShowWindow};
+        if let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::Win32(win) = handle.as_raw()
+        {
+            // SAFETY: GPUI lends a live HWND on the window thread for this call.
+            unsafe {
+                ShowWindow(win.hwnd.get() as _, if show { SW_RESTORE } else { SW_HIDE });
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if !show {
+        cx.hide();
+    }
+    if show {
+        cx.activate(true);
+        window.activate_window();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Event;
+
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[test]
+    fn checkmark_follows_the_current_account_even_when_order_is_unchanged() {
+        use super::{Snapshot, changed, entries};
+        let dir = codex_switch::service::preview().unwrap();
+        let db = codex_switch::store::Store::open(dir.path()).unwrap();
+        let (mut menu, _) = db.list(&Default::default()).unwrap();
+        menu[0].slot = None;
+        menu[1].opened = Some(1);
+        menu[2].opened = Some(2);
+        let previous = Snapshot {
+            current_slot: menu[1].slot,
+            menu: menu.clone(),
+            ..Default::default()
+        };
+        let mut next = Snapshot {
+            current_slot: menu[2].slot,
+            menu,
+            ..Default::default()
+        };
+        let marked = |data: &Snapshot| entries(data).position(|(_, _, active)| active);
+        assert_eq!(marked(&previous), Some(0));
+        assert!(changed(&previous, &next));
+        assert_eq!(marked(&next), Some(1));
+        next.pending = true;
+        assert_eq!(marked(&next), None);
+    }
+
+    #[test]
+    fn tray_only_routes_saved_accounts_open_and_exit() {
+        for id in ["default", "add", "close"] {
+            assert!(Event::from_id(id).is_none());
+        }
+        assert!(matches!(
+            Event::from_id("switch/account-1"),
+            Some(Event::Account(id)) if id == "account-1"
+        ));
+        assert!(matches!(Event::from_id("open"), Some(Event::Accounts)));
+        assert!(matches!(Event::from_id("exit"), Some(Event::Exit)));
+    }
+}
