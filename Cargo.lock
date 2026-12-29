@@ -1033,7 +1033,7 @@ dependencies = [
  "security-framework 3.7.0",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "switch-core",
  "tempfile",
  "tray-icon",
