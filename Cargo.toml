@@ -25,7 +25,7 @@ sha2 = "0.10"
 tempfile = "3"
 keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
-gpui-component = "0.5.1"
+gpui-component = "1.1.0"
 tray-icon = { version = "0.21", default-features = false }
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
