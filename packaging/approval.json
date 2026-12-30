@@ -1,0 +1,5 @@
+{
+  "version": "1.0.0",
+  "macos-arm64": {"dual_account_roundtrip": false, "accepted": false, "reviewers": [], "evidence": []},
+  "windows-x64": {"dual_account_roundtrip": false, "accepted": false, "reviewers": [], "evidence": []}
+}

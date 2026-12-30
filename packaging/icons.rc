@@ -1,0 +1,4 @@
+// GPUI loads the window class icon from resource 1.
+1 ICON "assets/icons/windows/AppIcon.ico"
+2 ICON "assets/icons/windows/TrayLight.ico"
+3 ICON "assets/icons/windows/TrayDark.ico"
