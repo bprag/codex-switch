@@ -1,0 +1,72 @@
+[workspace]
+members = ["crates/switch-core", "crates/xtask"]
+resolver = "3"
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+
+[package]
+name = "codex-switch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+default-run = "codex-switch"
+
+[dependencies]
+switch-core = { path = "crates/switch-core" }
+rusqlite = { version = "0.44", features = ["bundled", "backup", "fallible_uint"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+sha2 = "0.10"
+tempfile = "3"
+keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+gpui-component = "0.5.1"
+raw-window-handle = "0.6"
+tray-icon = { version = "0.29", default-features = false }
+async-channel = "2"
+jiff = "1"
+crossbeam-channel = "0.5"
+anyhow = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSAppearance", "NSView", "NSWindow", "NSCell", "NSBitmapImageRep", "NSImageRep", "NSImage", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSRunningApplication", "NSWorkspace", "block2", "libc", "std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSBundle", "NSGeometry", "NSString", "NSArray", "NSDictionary", "NSDate", "NSURL", "NSFileManager", "NSError", "std"] }
+block2 = "0.6"
+libc = "0.2"
+security-framework = "3.7"
+core-foundation = "0.10"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61.3", features = ["Management_Deployment", "ApplicationModel", "Win32_System_WinRT"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_RestartManager",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true

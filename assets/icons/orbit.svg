@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-12 -12 120 120">
+  <title>Codex Switch — Orbit</title>
+  <path id="tile" fill="#181818" d="M48 0 C67 0 76 0 83.5 4.5 Q91.5 9 94.3 19
+    C96 25.5 96 34 96 48 S96 70.5 94.3 77 Q91.5 87 83.5 91.5
+    C76 96 67 96 48 96 S20 96 12.5 91.5 Q4.5 87 1.7 77
+    C0 70.5 0 62 0 48 S0 25.5 1.7 19 Q4.5 9 12.5 4.5 C20 0 29 0 48 0Z"/>
+  <g id="mark" fill="#fff" stroke="#fff">
+    <g id="orbit">
+      <path d="M16.175 51.345 A32 32 0 0 1 58.945 17.93"
+            fill="none" stroke-width="12" stroke-linecap="round"/>
+      <circle cx="73.216" cy="28.299" r="7.2" stroke="none"/>
+    </g>
+    <use href="#orbit" transform="rotate(180 48 48)"/>
+    <path d="M38 38 Q34.6 33 41 34 L55 44 Q60 48 55 52 L41 62 Q34.6 63 38 58 L46 48Z"
+          stroke="none"/>
+  </g>
+</svg>

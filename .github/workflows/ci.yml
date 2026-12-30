@@ -1,0 +1,191 @@
+name: CI
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('PR #{0} · {1}', github.event.number, github.event.pull_request.title)
+      || github.event_name == 'merge_group' && 'Check merge queue'
+      || github.event_name == 'workflow_dispatch' && format('Check {0} · manual', github.ref_name)
+      || github.event.head_commit.message }}
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release-version:
+        description: Validated version from Release, including the optional beta suffix
+        required: false
+        type: string
+permissions:
+  contents: read
+concurrency:
+  # A rerun of an older commit must not cancel a newer PR or main run.
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.run_attempt == 1 && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
+
+jobs:
+  plan:
+    name: Check workflows and formatting
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      native: ${{ steps.plan.outputs.native }}
+      audit: ${{ steps.plan.outputs.audit }}
+      package: ${{ steps.plan.outputs.package }}
+      base: ${{ steps.version.outputs.base }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out source and merge parents
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Validate workflows and scripts
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum -c -
+          tar -xzf actionlint.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint" -color
+          shellcheck .github/scripts/*.sh
+          bash .github/scripts/test-plan-ci.sh
+      - name: Select checks and packages
+        id: plan
+        env:
+          RELEASE_VERSION: ${{ inputs.release-version }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # Treat renames as a deletion and an addition. Fail if the diff is unavailable.
+            git diff --no-renames --name-only -z HEAD^1 HEAD | bash .github/scripts/plan-ci.sh >> "$GITHUB_OUTPUT"
+          else
+            bash .github/scripts/plan-ci.sh >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Resolve package version
+        id: version
+        if: steps.plan.outputs.package == 'true'
+        env:
+          RELEASE_VERSION: ${{ inputs.release-version }}
+          PR_NUMBER: ${{ github.event.number }}
+        shell: bash
+        run: |
+          base=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "codex-switch") | .version')
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "version=${RELEASE_VERSION:-$base-pr.$PR_NUMBER}" >> "$GITHUB_OUTPUT"
+
+  audit:
+    name: Audit
+    needs: plan
+    if: needs.plan.outputs.audit == 'true'
+    uses: ./.github/workflows/dependency-audit.yml
+
+  test:
+    name: Test (${{ matrix.label }})
+    needs: plan
+    if: needs.plan.outputs.native == 'true'
+    strategy: &platforms
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS arm64
+            os: macos-15
+            host: aarch64-apple-darwin
+            format: DMG
+            suffix: arm64.dmg
+          - label: Windows x64
+            os: windows-2025
+            host: x86_64-pc-windows-msvc
+            format: ZIP
+            suffix: x64.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - &checkout
+        name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &rust
+        name: Set up Rust and verify architecture
+        uses: ./.github/actions/setup-rust
+        with:
+          host: ${{ matrix.host }}
+      - name: Restore Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Lint workspace with Clippy
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+  package:
+    name: Package ${{ matrix.format }} (${{ matrix.label }})
+    needs: plan
+    if: needs.plan.outputs.package == 'true'
+    strategy: *platforms
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - *checkout
+      - *rust
+      - name: Build native package
+        run: cargo xtask package
+      - name: Stage versioned package
+        env:
+          BASE: ${{ needs.plan.outputs.base }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          SUFFIX: ${{ matrix.suffix }}
+        shell: bash
+        run: |
+          file="target/packages/Codex-Switch-$BASE-$SUFFIX"
+          test -s "$file"
+          mkdir -p target/artifacts
+          mv "$file" "target/artifacts/Codex-Switch-$VERSION-$SUFFIX"
+      - name: Upload ${{ matrix.format }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          archive: false
+          path: target/artifacts/Codex-Switch-${{ needs.plan.outputs.version }}-${{ matrix.suffix }}
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'pull_request' && 3 || 14 }}
+
+  gate:
+    name: CI gate
+    needs: [plan, test, audit, package]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Compare planned and completed jobs
+        env:
+          PLAN: ${{ needs.plan.result }}
+          TEST: ${{ needs.test.result }}
+          AUDIT: ${{ needs.audit.result }}
+          PACKAGE: ${{ needs.package.result }}
+          RUN_TEST: ${{ needs.plan.outputs.native }}
+          RUN_AUDIT: ${{ needs.plan.outputs.audit }}
+          RUN_PACKAGE: ${{ needs.plan.outputs.package }}
+        run: |
+          result=0
+          check() {
+            local expected=success
+            if [[ "$2" == false ]]; then expected=skipped; fi
+            if [[ "$3" != "$expected" ]]; then
+              echo "::error::$1 expected $expected, got $3"
+              result=1
+            fi
+            echo "| $1 | $expected | $3 |" >> "$GITHUB_STEP_SUMMARY"
+          }
+          echo '| Check | Expected | Actual |' >> "$GITHUB_STEP_SUMMARY"
+          echo '| --- | --- | --- |' >> "$GITHUB_STEP_SUMMARY"
+          check 'Workflows and formatting' true "$PLAN"
+          check 'Native tests' "$RUN_TEST" "$TEST"
+          check 'Dependency audit' "$RUN_AUDIT" "$AUDIT"
+          check 'Packages' "$RUN_PACKAGE" "$PACKAGE"
+          exit "$result"
